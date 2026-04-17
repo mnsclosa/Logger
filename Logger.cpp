@@ -1,15 +1,89 @@
 /*
- *	Funcionamento do log:
- *	1)	Modo basico, seleciona-se o formato da mensagem entre curta, -tm0, com informacoes para o suporte e -tm1 mensagem longa que
- *		alem das informacoes de suporte contem algumas informacoes a mais que auxiliam na possivel correcao de erro em codigo fonte.
- *	2)	Os formatos de exibicao sao os seguintes: -d0 sem log algum, -d1 somente ERRO, -d2 somente ERRO e WARN,
- *		-d3 ERRO, WARN e INFO, -d4 os anteriores mais o DEBUG.
- *	3)	Pode-se gravar o log por um tempo determinado, para tanto deve-se utilizar o parametro -tl com o tamanho em minutos, exemplo -tl2
- *		fara uma gravacao de 2 minutos, nao esquecendo dos outros parametros.
- *	4)	Pode-se escolher onde o log sera exibido ou gravado com o parametro -ca. Pode exibir na console, gravar no arquivo de log
- *		ou em ambos simultaneamente.
- *	5)	Existe alem destas situacoes uma que, se ocorrer um erro e nao existir nada habilitado de log, este ira gravar por 2 minutos automaticamente.
+ *  Esta classe foi utilizada ao longo da minha carreira em diferentes empresas,
+ *  servindo como uma ferramenta essencial para diagnóstico e suporte em momentos críticos.
+ *
+ *  A classe Logger foi criada com o objetivo de monitorar aplicações em produção,
+ *  principalmente em cenários onde a reprodução do erro não é simples ou imediata.
+ *
+ *  Uma das principais vantagens é a capacidade de se autoativar: caso ocorra uma exceção
+ *  e o log não esteja habilitado, o sistema automaticamente ativa o log em nível máximo
+ *  por um período de tempo configurável, permitindo capturar o contexto completo do problema
+ *  sem necessidade de reiniciar a aplicação.
+ *
+ *  Foi implementado também um mecanismo de medição de tempo (Timer), baseado em pares
+ *  de marcação (início/fim), permitindo identificar pontos de lentidão e gargalos
+ *  de performance com precisão.
+ *
+ *  A classe foi projetada para funcionar tanto em Windows quanto em Linux, mantendo
+ *  praticamente total compatibilidade. Devido a diferenças entre implementações da STL,
+ *  foi necessário utilizar um único bloco condicional (#ifdef) para garantir
+ *  compatibilidade entre compiladores.
+ *
+ *  Outro ponto importante é a possibilidade de alterar o comportamento do logger
+ *  em tempo de execução, sem necessidade de reiniciar a aplicação. Isso é feito
+ *  através de um arquivo de configuração (CFG), permitindo ajustar níveis de log,
+ *  formato de mensagens e destino de saída dinamicamente.
+ *
+ *  Caso nenhum nome seja especificado, tanto o arquivo de log quanto o arquivo
+ *  de configuração assumem nomes padrão e são criados no mesmo diretório do executável.
+ *
+ *  Além disso, o logger possui controle automático de rotação de arquivos,
+ *  criando um novo arquivo a cada virada de dia (meia-noite), preservando
+ *  o histórico com identificação por data.
+ *
+ *  A implementação também considera cenários multithread, garantindo
+ *  sincronização segura através de mutex, evitando corrupção de dados
+ *  e mantendo a integridade das mensagens de log.
+ *
+ *  O objetivo principal desta classe é fornecer um mecanismo leve, robusto
+ *  e de baixo impacto em performance, adequado para sistemas críticos,
+ *  aplicações financeiras e ambientes de alta concorrência.
  */
+
+ /*
+  *  Funcionamento do log:
+  *
+  *  1)  Modo básico:
+  *      -tm0: Mensagem curta (ideal para produção)
+  *      -tm1: Mensagem longa (inclui fonte, função e linha para suporte)
+  *
+  *  2)  Níveis de log:
+  *      -l0: Sem log
+  *      -l1: ERRO
+  *      -l2: WARN
+  *      -l3: INFO
+  *      -l4: Todos os anteriores + DEBUG
+  *
+  *  3)  Log temporário:
+  *      -tlX: Define o tempo (em minutos) para gravação automática de log
+  *            em modo forçado após exceções.
+  *
+  *  4)  Destino do log (-ca):
+  *      Console       -> exibe apenas na tela
+  *      Log           -> grava apenas em arquivo
+  *      ConsoleLog    -> exibe e grava simultaneamente
+  *
+  *  5)  Autoativação em caso de erro:
+  *      Se ocorrer uma exceção e o log estiver desabilitado,
+  *      o sistema ativa automaticamente o log em nível INFO/DEBUG
+  *      por um período determinado, registrando o máximo de informações
+  *      possíveis para análise posterior.
+  *
+  *  6)  Timer:
+  *      #TIMERINICIO# -> marca início
+  *      #TIMERFIM#    -> calcula e registra o tempo decorrido
+  *
+  *  7)  Mensagens especiais:
+  *      #SEMLF#       -> permite concatenar mensagens sem quebra de linha
+  *
+  *  8)  Rotação de log:
+  *      A cada mudança de data (meia-noite), o arquivo atual é renomeado
+  *      automaticamente e um novo arquivo é iniciado.
+  *
+  *  9)  Configuração dinâmica:
+  *      Parâmetros podem ser alterados via arquivo CFG durante a execução,
+  *      sem necessidade de reiniciar a aplicação.
+  */
 
 #include "Logger.h"
 
@@ -81,8 +155,8 @@ Logger::Logger():
 	_tempo_log( 1 ),
 	_datatrocaLog(),
 	_tamanho_mensagem( TamanhoMensagem::Curta,"-tm" ),
-	_debug( NivelLog::SEMLOG,"-d" ),
-	_debug_novo( NivelLog::SEMLOG,"-d" ),
+	_debug( NivelLog::SEMLOG,"-l" ),
+	_debug_novo( NivelLog::SEMLOG,"-l" ),
 	_console_arquivo_LOG( ConsoleArquivoLog::SemLog,"-ca" ),
 	_inicio(),
 	_logger_mutex(),

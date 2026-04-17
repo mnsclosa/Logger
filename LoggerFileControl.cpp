@@ -12,17 +12,6 @@
 /// </summary>
 LoggerFileControl::~LoggerFileControl()
 {
-	try
-	{
-		/* apago o arquivo de configuracao dos parametros do LOG */
-		if( !_arquivo_controle.empty() )
-		{
-			std::filesystem::remove( _arquivo_controle );
-		}
-	} catch( ... )
-	{
-		/* ignora erro */
-	}
 }
 
 /// <summary>
@@ -46,7 +35,11 @@ LoggerFileControl::LoggerFileControl( const std::string& arquivo_controle ):
 /// <returns>True se gravou com sucesso; caso contrario, false.</returns>
 bool LoggerFileControl::GravarParametros( int debug,int tamanho_mensagem,int tempo_log,int console_arquivo_log,bool foreground,bool log_gravado )
 {
-	std::ofstream arquivo( _arquivo_controle.c_str(),std::ios::trunc );
+	std::filesystem::path arquivo_final( _arquivo_controle );
+	std::filesystem::path arquivo_tmp = arquivo_final;
+	arquivo_tmp += ".tmp";
+
+	std::ofstream arquivo( arquivo_tmp,std::ios::trunc );
 	if( !arquivo.is_open() )
 	{
 		LOG( Logger::NivelLog::ERRO,"Falha ao abrir arquivo de controle do logger: %s",_arquivo_controle.c_str() );
@@ -62,6 +55,24 @@ bool LoggerFileControl::GravarParametros( int debug,int tamanho_mensagem,int tem
 	arquivo << "mem_gravado=1\n";
 
 	arquivo.flush();
+	arquivo.close();
+
+	try
+	{
+		std::filesystem::rename( arquivo_tmp,arquivo_final );
+	} catch( ... )
+	{
+		try
+		{
+			std::filesystem::remove( arquivo_final );
+			std::filesystem::rename( arquivo_tmp,arquivo_final );
+		} catch( ... )
+		{
+			LOG( Logger::NivelLog::ERRO,"Falha ao substituir arquivo de controle do logger: %s",_arquivo_controle.c_str() );
+			return false;
+		}
+	}
+
 	return true;
 }
 
@@ -80,6 +91,7 @@ bool LoggerFileControl::AplicarParametros()
 	std::ostringstream buffer{};
 	buffer << arquivo.rdbuf();
 	std::string conteudo = buffer.str();
+	arquivo.close();
 
 	int mem_gravado = 0;
 	if( LerValorInt( conteudo,"mem_gravado",mem_gravado ) == false || mem_gravado == 0 )
@@ -113,7 +125,11 @@ bool LoggerFileControl::AplicarParametros()
 	logger.SetForeground( foreground_tmp != 0 );
 	logger.SetLogGravado( log_gravado_tmp != 0 );
 
-	std::ofstream arquivo_saida( _arquivo_controle.c_str(),std::ios::trunc );
+	std::filesystem::path arquivo_final( _arquivo_controle );
+	std::filesystem::path arquivo_tmp = arquivo_final;
+	arquivo_tmp += ".tmp";
+
+	std::ofstream arquivo_saida( arquivo_tmp,std::ios::trunc );
 	if( !arquivo_saida.is_open() )
 	{
 		LOG( Logger::NivelLog::ERRO,"Falha ao regravar arquivo de controle do logger: %s",_arquivo_controle.c_str() );
@@ -129,6 +145,23 @@ bool LoggerFileControl::AplicarParametros()
 	arquivo_saida << "mem_gravado=0\n";
 
 	arquivo_saida.flush();
+	arquivo_saida.close();
+
+	try
+	{
+		std::filesystem::rename( arquivo_tmp,arquivo_final );
+	} catch( ... )
+	{
+		try
+		{
+			std::filesystem::remove( arquivo_final );
+			std::filesystem::rename( arquivo_tmp,arquivo_final );
+		} catch( ... )
+		{
+			LOG( Logger::NivelLog::ERRO,"Falha ao substituir arquivo de controle do logger: %s",_arquivo_controle.c_str() );
+		}
+	}
+
 	return true;
 }
 

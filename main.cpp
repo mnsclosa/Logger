@@ -110,17 +110,20 @@ int main()
 		std::this_thread::sleep_for( std::chrono::seconds( 2 ) );
 
 		LOG( Logger::NivelLog::INFO,"================ FIM DO TESTE DO LOGGER ================" );
+		logger.AguardarTerminoGravacao();
 	} catch( const std::exception& e )
 	{
 		logger.SetConsoleArquivoLog( Logger::ConsoleArquivoLog::Console );
 		logger.SetDebug( Logger::NivelLog::DEBUG );
 		LOG( Logger::NivelLog::ERRO,"Erro fatal no main: %s",e.what() );
+		logger.AguardarTerminoGravacao();
 		return 1;
 	} catch( ... )
 	{
 		logger.SetConsoleArquivoLog( Logger::ConsoleArquivoLog::Console );
 		logger.SetDebug( Logger::NivelLog::DEBUG );
 		LOG( Logger::NivelLog::ERRO,"Erro fatal desconhecido no main" );
+		logger.AguardarTerminoGravacao();
 		return 1;
 	}
 

@@ -15,8 +15,8 @@
  *  de performance com precisão.
  *
  *  A classe foi projetada para funcionar tanto em Windows quanto em Linux, mantendo
- *  praticamente total compatibilidade. Devido a diferenças entre implementações da STL,
- *  foi necessário utilizar um único bloco condicional (#ifdef) para garantir
+ *  praticamente total compatibilidade. Devido a diferencas entre implementacoes da STL,
+ *  foi necessario utilizar um unico bloco condicional (#ifdef) para garantir
  *  compatibilidade entre compiladores.
  *
  *  Outro ponto importante é a possibilidade de alterar o comportamento do logger
@@ -131,10 +131,31 @@ namespace
 			return std::string{};
 		}
 
-		std::string buffer( static_cast<std::size_t>( tamanho ),'\0' );
+		std::string buffer( static_cast<std::size_t>( tamanho ) + 1,'\0' );
 		std::vsnprintf( &buffer[0],static_cast<std::size_t>( tamanho ) + 1,fmt,args );
+		buffer.resize( static_cast<std::size_t>( tamanho ) );
 
 		return buffer;
+	}
+
+	int validar_enum_int( int valor,int minimo,int maximo,const char* nome )
+	{
+		if( valor < minimo || valor > maximo )
+		{
+			throw std::out_of_range( std::string( "Valor invalido para o enum: " ) + nome + std::to_string( valor ) );
+		}
+
+		return valor;
+	}
+
+	int validar_positivo( int valor )
+	{
+		if( valor <= 0 )
+		{
+			throw std::out_of_range( "Valor negativo ou zero nao permitido." );
+		}
+
+		return valor;
 	}
 }
 
@@ -145,21 +166,25 @@ Logger::Logger():
 	_usar_cor( true ),
 	_forca_gravacao( false ),
 	_log_gravado( false ),
+	_gravacao_temporaria_ativa( false ),
 	_foreground( false ),
 	_forca_mensagem( false ),
-	_semlf( false ),
-	_timerfim( false ),
 	_completa( true ),
 	_mensagem(),
 	_filename(),
+	_logfile(),
+	_logfile_path(),
 	_tempo_log( 1 ),
 	_datatrocaLog(),
-	_tamanho_mensagem( TamanhoMensagem::Curta,"-tm" ),
-	_debug( NivelLog::SEMLOG,"-l" ),
-	_debug_novo( NivelLog::SEMLOG,"-l" ),
-	_console_arquivo_LOG( ConsoleArquivoLog::SemLog,"-ca" ),
+	_tamanho_mensagem( static_cast<int>( TamanhoMensagem::Curta ) ),
+	_debug( static_cast<int>( NivelLog::SEMLOG ) ),
+	_debug_novo( static_cast<int>( NivelLog::SEMLOG ) ),
+	_console_arquivo_LOG( static_cast<int>( ConsoleArquivoLog::SemLog ) ),
 	_inicio(),
 	_logger_mutex(),
+	_timer_thread_mutex(),
+	_timer_cv(),
+	_gravacao_thread(),
 	_locale_once(),
 	_gravacao_once()
 {
@@ -170,6 +195,24 @@ Logger::Logger():
 /// </summary>
 Logger::~Logger()
 {
+	if( _gravacao_temporaria_ativa.load( std::memory_order_relaxed ) == true )
+	{
+		AguardarTerminoGravacao();
+	}
+	else
+	{
+		std::unique_lock<std::mutex> lock( _timer_thread_mutex );
+		if( _gravacao_thread.joinable() )
+		{
+			_gravacao_thread.request_stop();
+			lock.unlock();
+			_timer_cv.notify_all();
+			_gravacao_thread.join();
+		}
+	}
+
+	std::lock_guard<std::mutex> lock( _logger_mutex );
+	CloseLogFile();
 }
 
 /// <summary>
@@ -197,31 +240,37 @@ void Logger::Trata_Excecoes( const char* filename,const char* function,int line,
 		throw;
 	} catch( const std::runtime_error& e )
 	{
-		if( _debug == Logger::NivelLog::SEMLOG && _forca_gravacao == false && _log_gravado == false )
+		if( _debug.load( std::memory_order_relaxed ) == static_cast<int>( Logger::NivelLog::SEMLOG ) &&
+			_forca_gravacao.load( std::memory_order_relaxed ) == false &&
+			_log_gravado.load( std::memory_order_relaxed ) == false )
 		{
-			_console_arquivo_LOG = ConsoleArquivoLog::Log;
-			_debug = NivelLog::INFO;
-			_forca_gravacao = true;
+			_console_arquivo_LOG.store( static_cast<int>( ConsoleArquivoLog::Log ),std::memory_order_relaxed );
+			_debug.store( static_cast<int>( NivelLog::INFO ),std::memory_order_relaxed );
+			_forca_gravacao.store( true,std::memory_order_relaxed );
 		}
 
 		log_message( Logger::NivelLog::ERRO,filename,function,line,"%s",e.what() );
 	} catch( const std::exception& e )
 	{
-		if( _debug == Logger::NivelLog::SEMLOG && _forca_gravacao == false && _log_gravado == false )
+		if( _debug.load( std::memory_order_relaxed ) == static_cast<int>( Logger::NivelLog::SEMLOG ) &&
+			_forca_gravacao.load( std::memory_order_relaxed ) == false &&
+			_log_gravado.load( std::memory_order_relaxed ) == false )
 		{
-			_console_arquivo_LOG = ConsoleArquivoLog::Log;
-			_debug = NivelLog::INFO;
-			_forca_gravacao = true;
+			_console_arquivo_LOG.store( static_cast<int>( ConsoleArquivoLog::Log ),std::memory_order_relaxed );
+			_debug.store( static_cast<int>( NivelLog::INFO ),std::memory_order_relaxed );
+			_forca_gravacao.store( true,std::memory_order_relaxed );
 		}
 
 		log_message( Logger::NivelLog::ERRO,filename,function,line,"%s",e.what() );
 	} catch( ... )
 	{
-		if( _debug == Logger::NivelLog::SEMLOG && _forca_gravacao == false && _log_gravado == false )
+		if( _debug.load( std::memory_order_relaxed ) == static_cast<int>( Logger::NivelLog::SEMLOG ) &&
+			_forca_gravacao.load( std::memory_order_relaxed ) == false &&
+			_log_gravado.load( std::memory_order_relaxed ) == false )
 		{
-			_console_arquivo_LOG = ConsoleArquivoLog::Log;
-			_debug = NivelLog::INFO;
-			_forca_gravacao = true;
+			_console_arquivo_LOG.store( static_cast<int>( ConsoleArquivoLog::Log ),std::memory_order_relaxed );
+			_debug.store( static_cast<int>( NivelLog::INFO ),std::memory_order_relaxed );
+			_forca_gravacao.store( true,std::memory_order_relaxed );
 		}
 
 		log_message( Logger::NivelLog::ERRO,filename,function,line,"%s",fmt == nullptr ? "Erro desconhecido capturado." : fmt );
@@ -272,10 +321,100 @@ std::string Logger::GetDateTime( FormatoDataHora formato ) const
 /// </summary>
 void Logger::contatempo()
 {
-	std::this_thread::sleep_for( std::chrono::minutes( static_cast<int>( _tempo_log ) ) );
+	contatempo( std::stop_token{} );
+}
+
+void Logger::contatempo( std::stop_token stop_token )
+{
+	int tempo_log = 1;
+	tempo_log = _tempo_log.load( std::memory_order_relaxed );
+
+	std::unique_lock<std::mutex> lock( _timer_thread_mutex );
+	bool cancelado = _timer_cv.wait_for( lock,std::chrono::minutes( tempo_log ),[&stop_token]()
+	{
+		return stop_token.stop_requested();
+	} );
+	lock.unlock();
+
+	if( cancelado )
+	{
+		_gravacao_temporaria_ativa.store( false,std::memory_order_relaxed );
+		return;
+	}
+
 	LOG( Logger::NivelLog::INFO,"--------------------------------------------------------- Termino da Gravacao ---------------------------------------------------------" );
-	_debug = _debug_novo;
-	_log_gravado = true;
+
+	_debug.store( _debug_novo.load( std::memory_order_relaxed ),std::memory_order_relaxed );
+	_log_gravado.store( true,std::memory_order_relaxed );
+	_gravacao_temporaria_ativa.store( false,std::memory_order_relaxed );
+}
+
+void Logger::StartTemporaryRecordingTimer()
+{
+	std::unique_lock<std::mutex> lock( _timer_thread_mutex );
+	if( _gravacao_thread.joinable() )
+	{
+		_gravacao_temporaria_ativa.store( false,std::memory_order_relaxed );
+		_gravacao_thread.request_stop();
+		_timer_cv.notify_all();
+		lock.unlock();
+		_gravacao_thread.join();
+		lock.lock();
+	}
+
+	_gravacao_temporaria_ativa.store( true,std::memory_order_relaxed );
+	_gravacao_thread = std::jthread( [this]( std::stop_token stop_token )
+	{
+		this->contatempo( stop_token );
+	} );
+}
+
+bool Logger::EnsureLogFileOpen( const std::string& filename )
+{
+	if( _logfile.is_open() && _logfile_path == filename )
+	{
+		return true;
+	}
+
+	CloseLogFile();
+
+	_logfile.open( filename,std::ios::app );
+	if( !_logfile.is_open() )
+	{
+		_logfile_path.clear();
+		return false;
+	}
+
+	_logfile_path = filename;
+	return true;
+}
+
+void Logger::CloseLogFile()
+{
+	if( _logfile.is_open() )
+	{
+		_logfile.flush();
+		_logfile.close();
+	}
+
+	_logfile_path.clear();
+}
+
+void Logger::AguardarTerminoGravacao()
+{
+	if( _gravacao_temporaria_ativa.load( std::memory_order_relaxed ) == false )
+	{
+		return;
+	}
+
+	std::unique_lock<std::mutex> lock( _timer_thread_mutex );
+	if( _gravacao_thread.joinable() == false )
+	{
+		return;
+	}
+
+	lock.unlock();
+	_gravacao_thread.join();
 }
 
 /// <summary>
@@ -294,6 +433,8 @@ void Logger::log_message( NivelLog nivel,const char* fonte,const char* funcao,in
 
 	const char* filename_override = nullptr;
 	const char* final_fmt = fmt;
+	bool semlf = false;
+	bool timerfim = false;
 
 	if( fmt != nullptr && fmt[0] == '/' && fmt[1] != '\0' )
 	{
@@ -315,7 +456,7 @@ void Logger::log_message( NivelLog nivel,const char* fonte,const char* funcao,in
 	{
 		if( std::strcmp( fmt,"#SEMLF#" ) == 0 )
 		{
-			_semlf = true;
+			semlf = true;
 			final_fmt = va_arg( args,const char* );
 		}
 		else if( std::strcmp( fmt,"#TIMERINICIO#" ) == 0 )
@@ -333,6 +474,7 @@ void Logger::log_message( NivelLog nivel,const char* fonte,const char* funcao,in
 			if( numero > 0 )
 			{
 				std::size_t indice = static_cast<std::size_t>( numero - 1 );
+				std::lock_guard<std::mutex> lock( _logger_mutex );
 				if( _inicio.size() <= indice )
 				{
 					_inicio.resize( static_cast<std::size_t>( numero ) );
@@ -346,16 +488,12 @@ void Logger::log_message( NivelLog nivel,const char* fonte,const char* funcao,in
 		}
 		else if( std::strcmp( fmt,"#TIMERFIM#" ) == 0 )
 		{
-			_timerfim = true;
+			timerfim = true;
 			final_fmt = va_arg( args,const char* );
 		}
 	}
-	else
-	{
-		_semlf = false;
-	}
 
-	log_message_base( nivel,fonte,funcao,numlinha,filename_override,final_fmt,args );
+	log_message_base( nivel,fonte,funcao,numlinha,filename_override,final_fmt,args,semlf,timerfim );
 	va_end( args );
 }
 
@@ -370,86 +508,98 @@ void Logger::log_message( NivelLog nivel,const char* fonte,const char* funcao,in
 /// <param name="fmt">Formato da mensagem.</param>
 /// <param name="args">Lista de argumentos variadicos.</param>
 /// <summary>
-void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* funcao,int numlinha,const char* filename_override,const char* fmt,va_list args )
+void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* funcao,int numlinha,const char* filename_override,const char* fmt,va_list args,bool semlf,bool timerfim )
 {
-	std::lock_guard<std::mutex> lock( _logger_mutex );
+	const int nivel_int = static_cast<int>( nivel );
+	const int debug = _debug.load( std::memory_order_relaxed );
+	const bool forca_mensagem = _forca_mensagem.load( std::memory_order_relaxed );
 
-	if( nivel > _debug && _forca_mensagem == false )
+	if( nivel_int > debug && forca_mensagem == false )
 	{
 		return;
 	}
 
+	const bool usar_cor = _usar_cor.load( std::memory_order_relaxed );
+	const int tamanho_mensagem = _tamanho_mensagem.load( std::memory_order_relaxed );
+	const int destino_log = _console_arquivo_LOG.load( std::memory_order_relaxed );
+	const int tempo_log = _tempo_log.load( std::memory_order_relaxed );
+
 	std::string tempo = GetDateTime( FormatoDataHora::DataHora );
 	const char* fonte_ok = ( fonte != nullptr ? fonte : "" );
 	const char* funcao_ok = ( funcao != nullptr ? funcao : "" );
+	std::string mensagem_formatada{};
+	int numero_timer = 0;
 
-	_mensagem.clear();
-
-	if( _timerfim == false )
+	if( timerfim == false )
 	{
-		_mensagem = format_variadic_message( fmt,args );
+		mensagem_formatada = format_variadic_message( fmt,args );
 	}
 	else
 	{
 		std::string numero_str = format_variadic_message( fmt,args );
-		int numero = 0;
-
 		if( !numero_str.empty() )
 		{
-			numero = std::atoi( numero_str.c_str() );
+			numero_timer = std::atoi( numero_str.c_str() );
 		}
+	}
 
+	std::unique_lock<std::mutex> lock( _logger_mutex );
+	bool iniciar_timer_gravacao = false;
+
+	if( timerfim == true )
+	{
 		std::ostringstream oss{};
 
-		if( numero >= 0 && static_cast<std::size_t>( numero ) < _inicio.size() )
+		if( numero_timer >= 0 && static_cast<std::size_t>( numero_timer ) < _inicio.size() )
 		{
 			std::chrono::steady_clock::time_point fim = std::chrono::steady_clock::now();
-			std::chrono::microseconds delta = std::chrono::duration_cast<std::chrono::microseconds>( fim - _inicio[static_cast<std::size_t>( numero )] );
+			std::chrono::microseconds delta = std::chrono::duration_cast<std::chrono::microseconds>( fim - _inicio[static_cast<std::size_t>( numero_timer )] );
 
 			long long total_micro = delta.count();
 			long long segundos = total_micro / 1000000LL;
 			long long microssegundos = total_micro % 1000000LL;
 
-			oss << "Tempo Gasto: [" << numero << "] " << segundos << ',' << std::setw( 6 ) << std::setfill( '0' ) << microssegundos << "s";
+			oss << "Tempo Gasto: [" << numero_timer << "] " << segundos << ',' << std::setw( 6 ) << std::setfill( '0' ) << microssegundos << "s";
 		}
 		else
 		{
-			oss << "Tempo Gasto: [" << numero << "] ( NAO EXISTE UM VALOR INICIAL PARA ESTE TIMER. )";
+			oss << "Tempo Gasto: [" << numero_timer << "] ( NAO EXISTE UM VALOR INICIAL PARA ESTE TIMER. )";
 		}
 
-		_mensagem = oss.str();
-		_timerfim = false;
+		mensagem_formatada = oss.str();
 	}
 
-	std::string msg_tmp = _mensagem;
+	_mensagem = mensagem_formatada;
+
+	std::string msg_tmp = mensagem_formatada;
 	msg_tmp.erase( std::remove_if( msg_tmp.begin(),msg_tmp.end(),[]( char c )
 	{
 		return c == '\r' || c == '\n';
 	} ),msg_tmp.end() );
 
 	const char* nivelStr = nivel_string( nivel );
-	const char* cor = _usar_cor ? nivel_cor( nivel ) : "";
+	const char* cor = usar_cor ? nivel_cor( nivel ) : "";
 	const char* corTM1 = "\033[1;35m";
-	const char* reset = _usar_cor ? "\033[0m" : "";
+	const char* reset = usar_cor ? "\033[0m" : "";
 
 	std::string message_final{};
 	if( _completa == true )
 	{
 		message_final = tempo + " - " + cor + "[" + nivelStr + "] " + reset + msg_tmp +
-			( ( _tamanho_mensagem == Logger::TamanhoMensagem::Longa ) ?
+			( ( tamanho_mensagem == static_cast<int>( Logger::TamanhoMensagem::Longa ) ) ?
 			  std::string( corTM1 ) + " ( " + std::string( fonte_ok ) + "; " + std::string( funcao_ok ) + "; " + std::to_string( numlinha ) + " )"
-			  : "" ) + reset + ( _semlf == false ? "\n" : "" );
+			  : "" ) + reset + ( semlf == false ? "\n" : "" );
 
-		if( _semlf == true )
+		if( semlf == true )
 		{
 			_completa = false;
 		}
 	}
 	else
 	{
-		message_final = msg_tmp + ( _semlf == false ? "\n" : "" );
+		message_final = msg_tmp + ( semlf == false ? "\n" : "" );
 
-		if( _semlf == false )
+		if( semlf == false )
 		{
 			_completa = true;
 		}
@@ -471,7 +621,7 @@ void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* func
 		arquivo_final = "log_tmp.log";
 	}
 
-	switch( _console_arquivo_LOG )
+	switch( static_cast<Logger::ConsoleArquivoLog>( destino_log ) )
 	{
 		case Logger::ConsoleArquivoLog::Log:
 		case Logger::ConsoleArquivoLog::ConsoleLog:
@@ -490,6 +640,11 @@ void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* func
 					std::filesystem::path caminho( arquivo_final );
 					if( std::filesystem::exists( caminho ) )
 					{
+						if( _logfile_path == arquivo_final )
+						{
+							CloseLogFile();
+						}
+
 						std::filesystem::path novo_nome = caminho;
 						std::string stem = caminho.stem().string();
 						std::string ext = caminho.extension().string();
@@ -512,41 +667,39 @@ void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* func
 					_datatrocaLog = data_atual;
 				}
 
-				std::ofstream logfile( arquivo_final,std::ios::app );
-				if( !logfile.is_open() )
+				if( !EnsureLogFileOpen( arquivo_final ) )
 				{
 					std::fprintf( stdout,"%s - Nao foi possivel abrir o arquivo: %s\n",tempo.c_str(),arquivo_final.c_str() );
 					std::fflush( stdout );
 					return;
 				}
 
-				if( _tempo_log > 0 && _forca_gravacao == true && _log_gravado == false )
+				if( tempo_log > 0 && _forca_gravacao.load( std::memory_order_relaxed ) == true && _log_gravado.load( std::memory_order_relaxed ) == false )
 				{
-					_forca_gravacao = false;
+					_forca_gravacao.store( false,std::memory_order_relaxed );
 
 					message_final = tempo + " - " + cor + "[" + nivelStr + "] " + reset +
 						" ----------------------------------------------------------Inicio da Gravacao----------------------------------------------------------" +
-						( ( _tamanho_mensagem == Logger::TamanhoMensagem::Longa ) ?
+						( ( tamanho_mensagem == static_cast<int>( Logger::TamanhoMensagem::Longa ) ) ?
 						  std::string( corTM1 ) + " ( " + std::string( fonte_ok ) + "; " + std::string( funcao_ok ) + "; " + std::to_string( numlinha ) + " )"
 						  : "" ) + reset + "\n";
 
-					logfile << message_final;
-					logfile.flush();
+					_logfile << message_final;
+					_logfile.flush();
 
-					std::thread threadgrava( [this]()
-					{
-						this->contatempo();
-					} );
-					threadgrava.detach();
+					iniciar_timer_gravacao = true;
 				}
 				else
 				{
-					logfile << message_final;
-					logfile.flush();
+					_logfile << message_final;
+					if( nivel == Logger::NivelLog::ERRO )
+					{
+						_logfile.flush();
+					}
 				}
 			}
 
-			if( _console_arquivo_LOG == Logger::ConsoleArquivoLog::Log )
+			if( destino_log == static_cast<int>( Logger::ConsoleArquivoLog::Log ) )
 			{
 				break;
 			}
@@ -555,12 +708,22 @@ void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* func
 		case Logger::ConsoleArquivoLog::Console:
 		{
 			std::fprintf( stdout,"%s",message_final.c_str() );
-			std::fflush( stdout );
+			if( nivel == Logger::NivelLog::ERRO || semlf == true )
+			{
+				std::fflush( stdout );
+			}
 		}
 		break;
 
 		default:
 		break;
+	}
+
+	lock.unlock();
+
+	if( iniciar_timer_gravacao )
+	{
+		StartTemporaryRecordingTimer();
 	}
 }
 /// <summary>
@@ -611,13 +774,20 @@ const char* Logger::nivel_cor( NivelLog nivel ) const
 	}
 }
 
+bool Logger::ShouldLog( NivelLog nivel ) const
+{
+	const int debug = _debug.load( std::memory_order_relaxed );
+	return ( debug > static_cast<int>( Logger::NivelLog::SEMLOG ) ) &&
+		( static_cast<int>( nivel ) <= debug || _forca_mensagem.load( std::memory_order_relaxed ) == true );
+}
+
 /// <summary>
 /// Define se o logger usara cor ANSI.
 /// </summary>
 /// <param name="valor">Novo valor.</param>
 void Logger::SetUsarCor( bool valor )
 {
-	_usar_cor = valor;
+	_usar_cor.store( valor,std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -626,7 +796,7 @@ void Logger::SetUsarCor( bool valor )
 /// <returns>True quando usa cor.</returns>
 bool Logger::GetUsarCor() const
 {
-	return _usar_cor;
+	return _usar_cor.load( std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -635,7 +805,7 @@ bool Logger::GetUsarCor() const
 /// <param name="valor">Novo valor.</param>
 void Logger::SetForcaGravacao( bool valor )
 {
-	_forca_gravacao = valor;
+	_forca_gravacao.store( valor,std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -644,7 +814,7 @@ void Logger::SetForcaGravacao( bool valor )
 /// <returns>True quando habilitada.</returns>
 bool Logger::GetForcaGravacao() const
 {
-	return _forca_gravacao;
+	return _forca_gravacao.load( std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -653,7 +823,7 @@ bool Logger::GetForcaGravacao() const
 /// <param name="valor">Novo valor.</param>
 void Logger::SetLogGravado( bool valor )
 {
-	_log_gravado = valor;
+	_log_gravado.store( valor,std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -662,7 +832,7 @@ void Logger::SetLogGravado( bool valor )
 /// <returns>True quando ja gravado.</returns>
 bool Logger::GetLogGravado() const
 {
-	return _log_gravado;
+	return _log_gravado.load( std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -671,7 +841,7 @@ bool Logger::GetLogGravado() const
 /// <param name="valor">Novo valor.</param>
 void Logger::SetForeground( bool valor )
 {
-	_foreground = valor;
+	_foreground.store( valor,std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -680,7 +850,7 @@ void Logger::SetForeground( bool valor )
 /// <returns>True quando em foreground.</returns>
 bool Logger::GetForeground() const
 {
-	return _foreground;
+	return _foreground.load( std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -689,7 +859,7 @@ bool Logger::GetForeground() const
 /// <param name="valor">Novo valor.</param>
 void Logger::SetForcaMensagem( bool valor )
 {
-	_forca_mensagem = valor;
+	_forca_mensagem.store( valor,std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -698,7 +868,7 @@ void Logger::SetForcaMensagem( bool valor )
 /// <returns>True quando habilitada.</returns>
 bool Logger::GetForcaMensagem() const
 {
-	return _forca_mensagem;
+	return _forca_mensagem.load( std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -707,6 +877,7 @@ bool Logger::GetForcaMensagem() const
 /// <param name="valor">Nova mensagem.</param>
 void Logger::SetMensagem( const std::string& valor )
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
 	_mensagem = valor;
 }
 
@@ -714,8 +885,9 @@ void Logger::SetMensagem( const std::string& valor )
 /// Retorna a ultima mensagem formatada.
 /// </summary>
 /// <returns>Referencia da mensagem.</returns>
-const std::string& Logger::GetMensagem() const
+std::string Logger::GetMensagem() const
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
 	return _mensagem;
 }
 
@@ -725,6 +897,12 @@ const std::string& Logger::GetMensagem() const
 /// <param name="valor">Nome do arquivo.</param>
 void Logger::SetFilename( const std::string& valor )
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
+	if( _filename != valor )
+	{
+		CloseLogFile();
+	}
+
 	_filename = valor;
 }
 
@@ -732,8 +910,9 @@ void Logger::SetFilename( const std::string& valor )
 /// Retorna o arquivo principal do logger.
 /// </summary>
 /// <returns>Referencia do nome do arquivo.</returns>
-const std::string& Logger::GetFilename() const
+std::string Logger::GetFilename() const
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
 	return _filename;
 }
 
@@ -743,7 +922,7 @@ const std::string& Logger::GetFilename() const
 /// <param name="valor">Novo valor.</param>
 void Logger::SetTempoLog( int valor )
 {
-	_tempo_log = valor;
+	_tempo_log.store( validar_positivo( valor ),std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -752,7 +931,7 @@ void Logger::SetTempoLog( int valor )
 /// <returns>Tempo configurado em minutos.</returns>
 int Logger::GetTempoLog() const
 {
-	return _tempo_log.value;
+	return _tempo_log.load( std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -761,6 +940,7 @@ int Logger::GetTempoLog() const
 /// <param name="valor">Nova data.</param>
 void Logger::SetDataTrocaLog( const std::string& valor )
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
 	_datatrocaLog = valor;
 }
 
@@ -768,8 +948,9 @@ void Logger::SetDataTrocaLog( const std::string& valor )
 /// Retorna a data usada para troca do log.
 /// </summary>
 /// <returns>Referencia da data.</returns>
-const std::string& Logger::GetDataTrocaLog() const
+std::string Logger::GetDataTrocaLog() const
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
 	return _datatrocaLog;
 }
 
@@ -779,7 +960,10 @@ const std::string& Logger::GetDataTrocaLog() const
 /// <param name="valor">Novo formato.</param>
 void Logger::SetTamanhoMensagem( TamanhoMensagem valor )
 {
-	_tamanho_mensagem = static_cast<int>( valor );
+	_tamanho_mensagem.store( validar_enum_int( static_cast<int>( valor ),
+											   static_cast<int>( Logger::TamanhoMensagem::Curta ),
+											   static_cast<int>( Logger::TamanhoMensagem::Longa ),
+											   "-tm" ),std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -788,7 +972,7 @@ void Logger::SetTamanhoMensagem( TamanhoMensagem valor )
 /// <returns>Formato atual.</returns>
 Logger::TamanhoMensagem Logger::GetTamanhoMensagem() const
 {
-	return _tamanho_mensagem.value;
+	return static_cast<Logger::TamanhoMensagem>( _tamanho_mensagem.load( std::memory_order_relaxed ) );
 }
 
 /// <summary>
@@ -797,7 +981,10 @@ Logger::TamanhoMensagem Logger::GetTamanhoMensagem() const
 /// <param name="valor">Novo nivel.</param>
 void Logger::SetDebug( NivelLog valor )
 {
-	_debug = static_cast<int>( valor );
+	_debug.store( validar_enum_int( static_cast<int>( valor ),
+									static_cast<int>( Logger::NivelLog::SEMLOG ),
+									static_cast<int>( Logger::NivelLog::DEBUG ),
+									"-l" ),std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -806,7 +993,7 @@ void Logger::SetDebug( NivelLog valor )
 /// <returns>Nivel atual.</returns>
 Logger::NivelLog Logger::GetDebug() const
 {
-	return _debug.value;
+	return static_cast<Logger::NivelLog>( _debug.load( std::memory_order_relaxed ) );
 }
 
 /// <summary>
@@ -815,7 +1002,10 @@ Logger::NivelLog Logger::GetDebug() const
 /// <param name="valor">Novo nivel.</param>
 void Logger::SetDebugNovo( NivelLog valor )
 {
-	_debug_novo = static_cast<int>( valor );
+	_debug_novo.store( validar_enum_int( static_cast<int>( valor ),
+										 static_cast<int>( Logger::NivelLog::SEMLOG ),
+										 static_cast<int>( Logger::NivelLog::DEBUG ),
+										 "-l" ),std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -824,8 +1014,7 @@ void Logger::SetDebugNovo( NivelLog valor )
 /// <returns>Nivel futuro.</returns>
 Logger::NivelLog Logger::GetDebugNovo() const
 {
-	_debug_novo.value;
-	return _debug_novo.value;
+	return static_cast<Logger::NivelLog>( _debug_novo.load( std::memory_order_relaxed ) );
 }
 
 /// <summary>
@@ -834,7 +1023,10 @@ Logger::NivelLog Logger::GetDebugNovo() const
 /// <param name="valor">Novo destino.</param>
 void Logger::SetConsoleArquivoLog( ConsoleArquivoLog valor )
 {
-	_console_arquivo_LOG = static_cast<int>( valor );
+	_console_arquivo_LOG.store( validar_enum_int( static_cast<int>( valor ),
+												  static_cast<int>( Logger::ConsoleArquivoLog::SemLog ),
+												  static_cast<int>( Logger::ConsoleArquivoLog::ConsoleLog ),
+												  "-ca" ),std::memory_order_relaxed );
 }
 
 /// <summary>
@@ -843,7 +1035,7 @@ void Logger::SetConsoleArquivoLog( ConsoleArquivoLog valor )
 /// <returns>Destino atual.</returns>
 Logger::ConsoleArquivoLog Logger::GetConsoleArquivoLog() const
 {
-	return _console_arquivo_LOG.value;
+	return static_cast<Logger::ConsoleArquivoLog>( _console_arquivo_LOG.load( std::memory_order_relaxed ) );
 }
 
 /// <summary>
@@ -851,5 +1043,6 @@ Logger::ConsoleArquivoLog Logger::GetConsoleArquivoLog() const
 /// </summary>
 void Logger::ResetTimers()
 {
+	std::lock_guard<std::mutex> lock( _logger_mutex );
 	_inicio.clear();
 }

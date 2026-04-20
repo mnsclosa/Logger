@@ -579,7 +579,7 @@ void Logger::log_message_base( NivelLog nivel,const char* fonte,const char* func
 
 	const char* nivelStr = nivel_string( nivel );
 	const char* cor = usar_cor ? nivel_cor( nivel ) : "";
-	const char* corTM1 = "\033[1;35m";
+	const char* corTM1 = usar_cor ? "\033[1;35m" : "";
 	const char* reset = usar_cor ? "\033[0m" : "";
 
 	std::string message_final{};

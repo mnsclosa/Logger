@@ -4,4 +4,5 @@
     <Platform Name="x86" />
   </Configurations>
   <Project Path="Logger.vcxproj" Id="301c244e-ebca-4854-ae3d-ea84ea0bfedc" />
+  <Project Path="LoggerTests.vcxproj" Id="d56d50e0-b3b3-4cf2-b479-5c755e5622fa" />
 </Solution>
